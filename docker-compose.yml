@@ -1,0 +1,192 @@
+# LogiTrack - complete local environment.
+#
+#   docker compose up --build
+#
+# Every value below can be overridden through environment variables or a .env file (see .env.example).
+name: logitrack
+
+x-jwt: &jwt
+  # HS256 secret shared by every service. Replace it outside local development.
+  JWT_SECRET: ${JWT_SECRET:-logitrack-dev-secret-please-change-me-0123456789}
+
+x-database: &database
+  DB_USERNAME: ${POSTGRES_USER:-logitrack}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:-logitrack}
+
+x-kafka: &kafka
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
+services:
+  # ------------------------------------------------------------------ infrastructure
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-logitrack}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-logitrack}
+      POSTGRES_DB: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # One database per service, created the first time the volume is initialised.
+      - ./docker/postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-logitrack} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:29092,CONTROLLER://:9093
+      # INTERNAL is used by the containers, EXTERNAL by tools running on your machine.
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+    ports:
+      - "29092:29092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+
+  localstack:
+    # Pinned: newer LocalStack images require an auth token.
+    image: localstack/localstack:3.8
+    environment:
+      SERVICES: dynamodb
+      DEBUG: "0"
+    ports:
+      - "4566:4566"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # ------------------------------------------------------------------ microservices
+
+  user-service:
+    build: ./logitrack/user-service
+    restart: on-failure
+    ports:
+      - "8082:8082"
+    environment:
+      <<: [*jwt, *database]
+      DB_URL: jdbc:postgresql://postgres:5432/userdb
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-logitrack-internal-dev-key}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-LogiTrack Admin}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@logitrack.com}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-Admin@123}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8082/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 40s
+
+  auth-service:
+    build: ./logitrack/auth-service
+    restart: on-failure
+    ports:
+      - "8081:8081"
+    environment:
+      <<: [*jwt, *database]
+      DB_URL: jdbc:postgresql://postgres:5432/authdb
+      USER_SERVICE_URL: http://user-service:8082
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-logitrack-internal-dev-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 40s
+
+  order-service:
+    build: ./logitrack/order-service
+    restart: on-failure
+    ports:
+      - "8083:8083"
+    environment:
+      <<: [*jwt, *database, *kafka]
+      DB_URL: jdbc:postgresql://postgres:5432/orderdb
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 40s
+
+  delivery-service:
+    build: ./logitrack/delivery-service
+    restart: on-failure
+    ports:
+      - "8084:8084"
+    environment:
+      <<: [*jwt, *database, *kafka]
+      DB_URL: jdbc:postgresql://postgres:5432/deliverydb
+      COURIER_MAX_ACTIVE_DELIVERIES: ${COURIER_MAX_ACTIVE_DELIVERIES:-3}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8084/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 40s
+
+  tracking-service:
+    build: ./logitrack/tracking-service
+    restart: on-failure
+    ports:
+      - "8085:8085"
+    environment:
+      <<: [*jwt, *kafka]
+      DYNAMODB_ENDPOINT: http://localstack:4566
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+    depends_on:
+      kafka:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8085/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 40s
+
+volumes:
+  postgres-data:

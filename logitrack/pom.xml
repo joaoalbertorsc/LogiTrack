@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Convenience aggregator only. Every microservice is a fully independent Maven project
+  (its own parent, dependencies and Dockerfile); this file just lets you build or test
+  all of them with a single command:  mvn -f logitrack/pom.xml test
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.logitrack</groupId>
+    <artifactId>logitrack</artifactId>
+    <version>1.0.0</version>
+    <packaging>pom</packaging>
+    <name>logitrack</name>
+    <description>Aggregator for the LogiTrack microservices</description>
+
+    <modules>
+        <module>auth-service</module>
+        <module>user-service</module>
+        <module>order-service</module>
+        <module>delivery-service</module>
+        <module>tracking-service</module>
+    </modules>
+</project>

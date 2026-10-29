@@ -1,0 +1,41 @@
+server:
+  port: ${SERVER_PORT:8085}
+
+spring:
+  application:
+    name: tracking-service
+  kafka:
+    # Host-side listener when running outside Docker; docker-compose overrides it with kafka:9092.
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+    consumer:
+      group-id: tracking-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logitrack:
+  jwt:
+    # HS256 shared secret: must be identical in every LogiTrack service and at least 32 characters long.
+    secret: ${JWT_SECRET:logitrack-dev-secret-please-change-me-0123456789}
+    issuer: logitrack-auth
+  dynamodb:
+    # LocalStack by default. Leave the endpoint empty (and the keys unset) to talk to real AWS.
+    endpoint: ${DYNAMODB_ENDPOINT:http://localhost:4566}
+    region: ${AWS_REGION:us-east-1}
+    access-key: ${AWS_ACCESS_KEY_ID:test}
+    secret-key: ${AWS_SECRET_ACCESS_KEY:test}
+    table-name: ${TRACKING_TABLE_NAME:logitrack-tracking-events}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
